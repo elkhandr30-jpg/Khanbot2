@@ -1,0 +1,59 @@
+name: Build APK desde ZIP
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descomprimir el ZIP del proyecto
+        run: |
+          ZIP=$(ls -t *.zip 2>/dev/null | head -1)
+          if [ -z "$ZIP" ]; then echo "No hay ningún .zip en la raíz del repo"; exit 1; fi
+          echo "Usando: $ZIP"
+          mkdir -p "$RUNNER_TEMP/proyecto"
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/proyecto"
+          GRADLE_FILE=$(find "$RUNNER_TEMP/proyecto" -name settings.gradle.kts -not -path "*/__MACOSX/*" | head -1)
+          if [ -z "$GRADLE_FILE" ]; then echo "No encontré settings.gradle.kts dentro del zip"; exit 1; fi
+          DIR=$(dirname "$GRADLE_FILE")
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          chmod +x "$DIR/gradlew"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Tests unitarios
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Compilar APK (debug y release)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: ./gradlew assembleDebug assembleRelease --stacktrace
+
+      - name: Juntar APKs
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/salida"
+          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" "$GITHUB_WORKSPACE/salida/"
+          cp "$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk" "$GITHUB_WORKSPACE/salida/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AsistenteInDrive-APK
+          path: salida/*.apk
+          if-no-files-found: error
+
+      - name: Reportes de tests si falla
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reportes-tests
+          path: ${{ env.PROJECT_DIR }}/app/build/reports/tests/
